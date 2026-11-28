@@ -1303,7 +1303,7 @@ class _LearningScreenState extends State<LearningScreen> with WidgetsBindingObse
                               child: TextButton(
                                 onPressed: () {
                                   Clipboard.setData(ClipboardData(
-                                      text: buildExplainPrompt(_currentWord.word, _currentWord.definition, appLangNotifier.value)));
+                                      text: buildExplainPrompt(_currentWord, appLangNotifier.value)));
                                   ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(content: Text(tr('explain_copied')), duration: const Duration(seconds: 3)));
                                 },

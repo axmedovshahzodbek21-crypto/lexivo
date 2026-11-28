@@ -79,6 +79,10 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
   List<String>? _choices;
   String? _tappedChoice;
   bool _answerShown = false;
+  // dueOnly: example sentences per word (one shown after answering, rotating
+  // by stage) and whether the shown one's translation is revealed.
+  Map<String, List<ReviewExample>> _examples = {};
+  bool _showExTr = false;
   // Guards _answer() against re-entrancy — without it, a double-tap on
   // "Got it"/"Not Yet" before the first call's awaits resolve re-enters
   // with the same _index (it only advances at the very end), double-
@@ -145,6 +149,7 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
     _choices = widget.dueOnly ? _buildChoices(_index) : null;
     _tappedChoice = null;
     _answerShown = false;
+    _showExTr = false;
     _optionsShown = false;
     _optionsUnlocked = false;
   }
@@ -184,7 +189,7 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
         if (mounted) {
           setState(() {
             _cards = due.map((e) => _ReviewCard(
-                  word: e.word, translation: e.translation, isSRS: true, failStreak: e.failStreak,
+                  word: e.word, translation: e.translation, isSRS: true, failStreak: e.failStreak, stage: e.stage,
                 )).toList();
             _totalDue = countDueClassWords(all);
             _newCap = newCap;
@@ -196,6 +201,11 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
             _loading = false;
           });
         }
+        // After the queue, so the first card isn't held up. Offline it just
+        // fails and the sentence doesn't show.
+        getClassWordExamples(widget.classId, due.map((e) => e.word).toList())
+            .then((m) { if (mounted) setState(() => _examples = m); })
+            .catchError((_) {});
       } else {
         final data = await supabase
             .from('class_words')
@@ -769,6 +779,7 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
                   child: Text(tr('reveal')),
                 )),
               ],
+              if (_answerShown) _buildReviewExample(card),
             ]),
           ),
         ),
@@ -790,6 +801,48 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
           _buildGradeButtons(),
         ],
       ]),
+    );
+  }
+
+  // One example sentence after answering, a different one each stage. Tap for
+  // its translation, like the example cards in Learn. Mirrors the web page.
+  Widget _buildReviewExample(_ReviewCard card) {
+    final ex = reviewExampleForStage(_examples[card.word], card.stage);
+    if (ex == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: GestureDetector(
+        onTap: () => setState(() => _showExTr = !_showExTr),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            border: Border.all(color: context.border),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(
+                child: Text('"${ex.sentence}"',
+                    style: TextStyle(fontSize: 14, fontStyle: FontStyle.italic, color: context.appText)),
+              ),
+              GestureDetector(
+                onTap: () => _speak(ex.sentence),
+                child: Container(
+                  width: 30, height: 30,
+                  decoration: BoxDecoration(color: context.primaryBg, shape: BoxShape.circle),
+                  child: Icon(Icons.volume_up_rounded, size: 16, color: context.primary),
+                ),
+              ),
+            ]),
+            if (ex.translation.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(_showExTr ? ex.translation : tr('st_tap_see_translation'),
+                  style: TextStyle(fontSize: 12, color: _showExTr ? context.primary : context.textMuted)),
+            ],
+          ]),
+        ),
+      ),
     );
   }
 
@@ -992,7 +1045,9 @@ class _ReviewCard {
   final String? definition, example, exampleTranslation;
   final bool isSRS;
   final int failStreak; // consecutive stage-0 misses; drives the "struggling" hint
+  final int stage; // SRS stage (dueOnly) — picks which example sentence to show
   const _ReviewCard({
+    this.stage = 0,
     required this.word,
     required this.translation,
     this.definition,

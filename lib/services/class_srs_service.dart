@@ -3,8 +3,50 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../date_utils.dart';
 import '../services/supabase_service.dart';
 import 'class_offline.dart';
+import 'fetch_in_chunks.dart';
 
 const _intervals = [1, 3, 7, 14, 30]; // days, same as personal SRS
+
+typedef ReviewExample = ({String sentence, String translation});
+
+/// Example sentences per word, for the class Review sentence shown after
+/// answering. Keyed by word; first row with examples wins on duplicates.
+/// Mirrors web getClassWordExamples. Throws offline — callers ignore it.
+Future<Map<String, List<ReviewExample>>> getClassWordExamples(String classId, List<String> words) async {
+  final out = <String, List<ReviewExample>>{};
+  if (words.isEmpty) return out;
+  final rows = await selectInChunks(words, (chunk) => supabase
+      .from('class_words')
+      .select('word, example1, example1_translation, example2, example2_translation, examples')
+      .eq('class_id', classId)
+      .inFilter('word', chunk)
+      .order('created_at'));
+  for (final r in rows) {
+    final word = r['word'];
+    if (word is! String || (out[word]?.isNotEmpty ?? false)) continue;
+    var exs = <ReviewExample>[
+      for (final e in (r['examples'] as List? ?? const []))
+        if (e is Map && (e['sentence'] as String? ?? '').trim().isNotEmpty)
+          (sentence: e['sentence'] as String, translation: e['translation'] as String? ?? ''),
+    ];
+    if (exs.isEmpty) {
+      exs = [
+        for (final n in [1, 2])
+          if ((r['example$n'] as String? ?? '').trim().isNotEmpty)
+            (sentence: r['example$n'] as String, translation: r['example${n}_translation'] as String? ?? ''),
+      ];
+    }
+    out[word] = exs;
+  }
+  return out;
+}
+
+/// A different sentence at each review stage: stage 0 → example 1, stage 1 →
+/// example 2, … wrapping round when the word has fewer examples.
+ReviewExample? reviewExampleForStage(List<ReviewExample>? exs, int stage) {
+  if (exs == null || exs.isEmpty) return null;
+  return exs[max(0, stage) % exs.length];
+}
 
 // At most this many never-reviewed words enter one review session, so a
 // freshly-learned batch doesn't land as one wall. Genuine spaced repetitions

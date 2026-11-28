@@ -4,39 +4,83 @@ import '../date_utils.dart';
 import '../services/supabase_service.dart';
 import 'class_offline.dart';
 import 'fetch_in_chunks.dart';
+import '../data/word_data.dart' show WordDay;
+import '../screens/class_models.dart' show builtInCollections, collectionByName;
 
 const _intervals = [1, 3, 7, 14, 30]; // days, same as personal SRS
 
 typedef ReviewExample = ({String sentence, String translation});
 
 /// Example sentences per word, for the class Review sentence shown after
-/// answering. Keyed by word; first row with examples wins on duplicates.
-/// Mirrors web getClassWordExamples. Throws offline — callers ignore it.
+/// answering. A class's review words come from three places — its own
+/// class_words, teacher-folder units, and built-in collections (Phrases,
+/// A1…, Advanced) assigned as homework — so each is tried in turn for the
+/// words still missing. Offline, the built-in collections (bundled in the
+/// app) are still searched. Mirrors web getClassWordExamples.
 Future<Map<String, List<ReviewExample>>> getClassWordExamples(String classId, List<String> words) async {
   final out = <String, List<ReviewExample>>{};
-  if (words.isEmpty) return out;
-  final rows = await selectInChunks(words, (chunk) => supabase
-      .from('class_words')
-      .select('word, example1, example1_translation, example2, example2_translation, examples')
-      .eq('class_id', classId)
-      .inFilter('word', chunk)
-      .order('created_at'));
-  for (final r in rows) {
-    final word = r['word'];
-    if (word is! String || (out[word]?.isNotEmpty ?? false)) continue;
-    var exs = <ReviewExample>[
-      for (final e in (r['examples'] as List? ?? const []))
-        if (e is Map && (e['sentence'] as String? ?? '').trim().isNotEmpty)
-          (sentence: e['sentence'] as String, translation: e['translation'] as String? ?? ''),
-    ];
-    if (exs.isEmpty) {
-      exs = [
-        for (final n in [1, 2])
-          if ((r['example$n'] as String? ?? '').trim().isNotEmpty)
-            (sentence: r['example$n'] as String, translation: r['example${n}_translation'] as String? ?? ''),
+  final wanted = words.toSet();
+  void add(Object? word, Iterable<ReviewExample> exs) {
+    if (word is! String || !wanted.contains(word) || (out[word]?.isNotEmpty ?? false)) return;
+    final clean = exs.where((e) => e.sentence.trim().isNotEmpty).toList();
+    if (clean.isNotEmpty) out[word] = clean;
+  }
+  List<ReviewExample> fromJson(Object? list) => [
+        for (final e in (list as List? ?? const []))
+          if (e is Map) (sentence: e['sentence'] as String? ?? '', translation: e['translation'] as String? ?? ''),
       ];
+  bool missing() => words.any((w) => !out.containsKey(w));
+  if (words.isEmpty) return out;
+
+  List<String> collectionNames;
+  try {
+    // 1. The class's own words.
+    final rows = await selectInChunks(words, (chunk) => supabase
+        .from('class_words')
+        .select('word, example1, example1_translation, example2, example2_translation, examples')
+        .eq('class_id', classId)
+        .inFilter('word', chunk)
+        .order('created_at'));
+    for (final r in rows) {
+      final exs = fromJson(r['examples']);
+      add(r['word'], exs.isNotEmpty ? exs : [
+        for (final n in [1, 2])
+          (sentence: r['example$n'] as String? ?? '', translation: r['example${n}_translation'] as String? ?? ''),
+      ]);
     }
-    out[word] = exs;
+    if (!missing()) return out;
+
+    // 2. Teacher-folder units assigned as homework.
+    final hw = await fetchAllPages(() => supabase
+        .from('class_homework').select('unit_id, collection_name').eq('class_id', classId).order('created_at'));
+    final unitIds = {for (final h in hw) if (h['unit_id'] is String) h['unit_id'] as String}.toList();
+    if (unitIds.isNotEmpty) {
+      final tw = await selectInChunks(unitIds, (chunk) => supabase
+          .from('teacher_unit_words').select('word, examples').inFilter('unit_id', chunk).order('created_at'));
+      for (final r in tw) {
+        add(r['word'], fromJson(r['examples']));
+      }
+    }
+    collectionNames = {for (final h in hw) if (h['collection_name'] is String) h['collection_name'] as String}.toList();
+  } catch (_) {
+    // Offline: fall back to every built-in collection.
+    collectionNames = [for (final c in builtInCollections) c.name];
+  }
+
+  // 3. Built-in collections assigned as homework.
+  for (final name in collectionNames) {
+    if (!missing()) break;
+    for (final day in collectionByName(name)?.days ?? const <WordDay>[]) {
+      for (final w in day.words) {
+        add(w.word, [
+          (sentence: w.example1, translation: w.example1Translation),
+          (sentence: w.example2, translation: w.example2Translation),
+          (sentence: w.example3, translation: w.example3Translation),
+          for (var i = 0; i < w.extraExamples.length; i++)
+            (sentence: w.extraExamples[i], translation: i < w.extraExampleTranslations.length ? w.extraExampleTranslations[i] : ''),
+        ]);
+      }
+    }
   }
   return out;
 }

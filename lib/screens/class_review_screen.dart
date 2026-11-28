@@ -201,8 +201,7 @@ class _ClassReviewScreenState extends State<ClassReviewScreen>
             _loading = false;
           });
         }
-        // After the queue, so the first card isn't held up. Offline it just
-        // fails and the sentence doesn't show.
+        // After the queue, so the first card isn't held up.
         getClassWordExamples(widget.classId, due.map((e) => e.word).toList())
             .then((m) { if (mounted) setState(() => _examples = m); })
             .catchError((_) {});
